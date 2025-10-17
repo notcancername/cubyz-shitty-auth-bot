@@ -1,0 +1,4 @@
+discord.py
+aiosqlite
+asyncio
+argon2-cffi
