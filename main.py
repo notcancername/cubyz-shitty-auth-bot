@@ -11,11 +11,20 @@ from discord import app_commands
 from dataclasses import dataclass
 from enum import Enum
 
-database = None
+database = None;
 
-password_hasher = argon2.PasswordHasher.from_parameters(argon2.profiles.RFC_9106_LOW_MEMORY)
+password_hasher = argon2.PasswordHasher.from_parameters(argon2.profiles.RFC_9106_LOW_MEMORY);
 
-GUILD = discord.Object(id=824782638711570442);
+GUILD = discord.Object(id=int(os.getenv("DISCORD_GUILD")));
+DROP_ROLES = [1427418322265178277, 1427417700665393324];
+
+def memberHasAnyRoleById(member: discord.Member, role_ids):
+    for role_id in role_ids:
+        for role in member.roles:
+            if role.id == role_id:
+                return True;
+
+    return False;
 
 @dataclass
 class AuthRequest:
@@ -83,8 +92,29 @@ tree = app_commands.CommandTree(client);
 @app_commands.describe(
     username='In-game username, including all color codes!',
 )
-async def drop(interaction: discord.Interaction, username: str, password: str):
-    await interaction.response.send_message("TODO", ephemeral=True);
+async def drop(interaction: discord.Interaction, username: str):
+    await database.execute("BEGIN IMMEDIATE");
+    try:
+        if memberHasAnyRoleById(interaction.user, DROP_ROLES):
+            await database.execute("DELETE FROM user WHERE username = ?", [username]);
+        else:
+            async with database.execute("DELETE FROM user WHERE username = ? and owner_id = ?", [username, str(interaction.user.id)]) as cursor:
+                if cursor.rowcount == 0:
+                    await interaction.response.send_message("You cannot drop this username because you do not own it.", ephemeral=True);
+    except Exception as e:
+        try:
+            await interaction.response.send_message(str(e), ephemeral=True);
+        except Exception:
+            pass;
+
+        print(e);
+        await database.execute("ROLLBACK");
+        raise;
+
+    await database.execute("COMMIT");
+
+    await interaction.response.send_message("Username dropped.", ephemeral=True);
+
 @tree.command(
     name="register",
     description="Register to play on Ashframe",
@@ -133,6 +163,7 @@ async def whois(interaction: discord.Interaction, username: str):
             row = await cursor.fetchone();
             if row is None:
                 await interaction.response.send_message(f"{username} is unclaimed.", ephemeral=True);
+                return;
             await interaction.response.send_message(f"The owner of {username} is <@{row[0]}>", ephemeral=True);
     except Exception as e:
         try:
