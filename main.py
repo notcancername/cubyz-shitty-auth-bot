@@ -46,13 +46,13 @@ class AuthResponse(Enum):
 async def handle_auth_request(reader, writer):
     request = await AuthRequest.deserialize(reader);
 
-    async with database.execute("SELECT hashed_password FROM user WHERE username = :username", {"username": request.username}) as cursor:
+    async with database.execute("SELECT hashed_password FROM user WHERE username = ?", [request.username]) as cursor:
         row = await cursor.fetchone();
         if row is None:
             writer.write(AuthResponse.unregistered.serialize());
             return;
         try:                
-            password_hasher.verify(row["hashed_password"], request.password);
+            password_hasher.verify(row[0], request.password);
         except argon2.exceptions.VerifyMismatchError:
             writer.write(AuthResponse.failure.serialize());
             return;
@@ -77,6 +77,15 @@ client = discord.Client(intents=intents);
 tree = app_commands.CommandTree(client);
 
 @tree.command(
+    name="drop",
+    description="Free up a username for others to use.",
+)
+@app_commands.describe(
+    username='In-game username, including all color codes!',
+)
+async def drop(interaction: discord.Interaction, username: str, password: str):
+    await interaction.response.send_message("TODO", ephemeral=True);
+@tree.command(
     name="register",
     description="Register to play on Ashframe",
 )
@@ -87,11 +96,14 @@ tree = app_commands.CommandTree(client);
 async def register(interaction: discord.Interaction, username: str, password: str):
     await database.execute("BEGIN IMMEDIATE");
     try:
-        async with database.execute("INSERT INTO user(username, hashed_password, owner_id) VALUES (:username, :hashed_password, :uid) ON CONFLICT(username) DO UPDATE SET hashed_password = :hashed_password, owner_id = :uid WHERE owner_id = :uid", {
-                "username": username,
-                "hashed_password": password_hasher.hash(password.encode("utf-8")),
-                "uid": str(interaction.user.id)
-        }) as cursor:
+        async with database.execute("INSERT INTO user(username, hashed_password, owner_id) VALUES (?, ?, ?) ON CONFLICT(username) DO UPDATE SET hashed_password = ?, owner_id = ? WHERE owner_id = ?", [
+                username,
+                password_hasher.hash(password.encode("utf-8")),
+                str(interaction.user.id),
+                password_hasher.hash(password.encode("utf-8")),
+                str(interaction.user.id),
+                str(interaction.user.id),
+        ]) as cursor:
             if cursor.rowcount == 0:
                 await interaction.response.send_message("You are not the owner of this username.", ephemeral=True);
     except Exception as e:
@@ -115,17 +127,32 @@ async def register(interaction: discord.Interaction, username: str, password: st
 @app_commands.describe(
     username='In-game username, including all color codes!',
 )
-async def register(interaction: discord.Interaction, username: str):
+async def whois(interaction: discord.Interaction, username: str):
+    try:
+        async with database.execute("SELECT owner_id FROM user WHERE username = ?", [username]) as cursor:
+            row = await cursor.fetchone();
+            if row is None:
+                await interaction.response.send_message(f"{username} is unclaimed.", ephemeral=True);
+            await interaction.response.send_message(f"The owner of {username} is <@{row[0]}>", ephemeral=True);
+    except Exception as e:
+        try:
+            await interaction.response.send_message(str(e), ephemeral=True);
+        except Exception:
+            pass;
+
+        print(e);
+
 
 @client.event
 async def on_ready():
     print("getting ready...");
-    tree.copy_global_to(GUILD);
-    print("tree copied");
-    await tree.sync(guild=GUILD);
-    print(f"tree synced to {GUILD}");
     await tree.sync();
+    print("tree synced");
+    await tree.sync(guild=GUILD);
     print(f"tree synced");
+    tree.copy_global_to(GUILD);
+    print(f"tree synced to {GUILD}");
+
 
     
 async def main():
@@ -138,7 +165,7 @@ async def main():
             group.create_task(client.start(os.getenv("DISCORD_TOKEN")), name="discord");
             # FIXME: it doesn't matter much until the game gets
             # encryption, but we should REALLY be using encryption here.
-            auth_server = await asyncio.start_server(serve_auth, '0.0.0.0', 42069);
+            auth_server = await asyncio.start_server(serve_auth, '0.0.0.0', 42071);
             print(f'Authentication server available on {", ".join(str(sock.getsockname()) for sock in auth_server.sockets)}');
             group.create_task(auth_server.serve_forever());
         except KeyboardInterrupt:
